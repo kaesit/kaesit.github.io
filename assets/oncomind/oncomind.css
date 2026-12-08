@@ -59,7 +59,7 @@
 .om-cover-b { display: flex; justify-content: space-between; align-items: flex-end; gap: 32px; }
 .om-title { font-size: clamp(72px, 15vw, 224px); line-height: 0.86; letter-spacing: -0.02em; }
 .om-cover-dek { font: italic 400 clamp(20px, 2.2vw, 30px)/1.3 var(--serif); max-width: 34ch; margin-top: 14px; text-shadow: 0 1px 18px rgba(0, 0, 0, 0.5); }
-.om-footnote { margin-top: 18px; max-width: 46ch; background: rgba(5, 5, 6, 0.74); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); padding: 8px 10px; line-height: 1.5; }
+.om-footnote { margin-top: 18px; max-width: 46ch; background: rgba(5, 5, 6, 0.82); padding: 8px 10px; line-height: 1.5; }
 .om-cover-cap { max-width: 30ch; text-align: right; color: rgba(242, 241, 238, 0.7); font-size: 11.5px; }
 
 /* notice */
@@ -487,5 +487,5 @@
 .om-cover-in { background: linear-gradient(to top, rgba(5, 5, 6, .82) 0%, rgba(5, 5, 6, .55) 45%, transparent 75%); }
 .cycle-ring:has(> .cycle-steps) #om-cycle :is(.glyph, .guide) { display: none; }
 .body-toytag { margin-bottom: 10px; }
-.om-gh { margin-top: 12px; color: #f2f1ee; background: rgba(5, 5, 6, 0.74); border-color: rgba(242, 241, 238, 0.35); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+.om-gh { margin-top: 12px; color: #f2f1ee; background: rgba(5, 5, 6, 0.82); border-color: rgba(242, 241, 238, 0.35); }
 .om-gh:hover { color: #fff; border-color: #f0206b; }

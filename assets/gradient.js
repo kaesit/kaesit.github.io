@@ -1,7 +1,8 @@
 // Procedural gradient backgrounds.
-// One shared WebGL context renders every <canvas class="gl"> on the page, then copies the
-// result into that canvas. Three looks: 'flow' (smeared, long-exposure paint),
-// 'horizon' (a lit horizon line with streaky haze) and 'bloom' (drifting cells with contour lines).
+// Every <canvas class="gl"> gets its own small WebGL context and draws straight into itself.
+// (An earlier version rendered in one shared context and copied pixels across with drawImage,
+// which forces a slow GPU readback on Safari/macOS.) Three looks: 'flow' (smeared, long-exposure
+// paint), 'horizon' (a lit horizon line with streaky haze) and 'bloom' (drifting cells).
 // Big canvases (data-hero) dissolve into dithered pixels toward the bottom edge.
 (() => {
   const targets = [...document.querySelectorAll('canvas.gl')];
@@ -9,15 +10,12 @@
 
   const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const hex = (h) => [1, 3, 5].map((i) => Math.pow(parseInt(h.slice(i, i + 2), 16) / 255, 2.2));
+  const MODES = { flow: 0, horizon: 1, bloom: 2 };
 
-  const fallback = () => targets.forEach((el) => {
+  const fallback = (el) => {
     const c = JSON.parse(el.dataset.palette).colors;
     el.style.background = `radial-gradient(120% 90% at 70% 10%, ${c[2]}, transparent 62%), linear-gradient(180deg, ${c[1]}, ${c[0]})`;
-  });
-
-  const glc = document.createElement('canvas');
-  const gl = glc.getContext('webgl', { antialias: false, alpha: false, depth: false, preserveDrawingBuffer: true });
-  if (!gl) return fallback();
+  };
 
   const VERT = 'attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}';
   const FRAG = `
@@ -114,71 +112,82 @@ void main(){
   gl_FragColor = vec4(col, 1.);
 }`;
 
-  const sh = (type, src) => {
-    const s = gl.createShader(type);
-    gl.shaderSource(s, src);
-    gl.compileShader(s);
-    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { console.warn(gl.getShaderInfoLog(s)); return null; }
-    return s;
-  };
-  const vs = sh(gl.VERTEX_SHADER, VERT), fs = sh(gl.FRAGMENT_SHADER, FRAG);
-  if (!vs || !fs) return fallback();
-  const prog = gl.createProgram();
-  gl.attachShader(prog, vs); gl.attachShader(prog, fs); gl.linkProgram(prog);
-  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return fallback();
-  gl.useProgram(prog);
 
-  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
-  const loc = gl.getAttribLocation(prog, 'p');
-  gl.enableVertexAttribArray(loc);
-  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-  const U = {};
-  ['uRes', 'uT', 'uSeed', 'uMode', 'uBand', 'uCell', 'uC0', 'uC1', 'uC2', 'uC3'].forEach((n) => (U[n] = gl.getUniformLocation(prog, n)));
+  // Set up one WebGL context per canvas. Returns null (and paints a CSS gradient) if it fails.
+  function setup(el) {
+    const gl = el.getContext('webgl', { antialias: false, alpha: false, depth: false, stencil: false, premultipliedAlpha: false, powerPreference: 'low-power' });
+    if (!gl) return null;
+    const sh = (type, src) => {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, src);
+      gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { console.warn(gl.getShaderInfoLog(s)); return null; }
+      return s;
+    };
+    const vs = sh(gl.VERTEX_SHADER, VERT), fs = sh(gl.FRAGMENT_SHADER, FRAG);
+    if (!vs || !fs) return null;
+    const prog = gl.createProgram();
+    gl.attachShader(prog, vs); gl.attachShader(prog, fs); gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return null;
+    gl.useProgram(prog);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    const loc = gl.getAttribLocation(prog, 'p');
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+    const U = {};
+    ['uRes', 'uT', 'uSeed', 'uMode', 'uBand', 'uCell', 'uC0', 'uC1', 'uC2', 'uC3'].forEach((n) => (U[n] = gl.getUniformLocation(prog, n)));
+    return { gl, U };
+  }
 
-  const MODES = { flow: 0, horizon: 1, bloom: 2 };
   const items = targets.map((el) => {
     const cfg = JSON.parse(el.dataset.palette);
-    const hero = 'hero' in el.dataset;
-    return {
-      el, hero, ctx: el.getContext('2d'),
+    const ctx = setup(el);
+    if (!ctx) { fallback(el); return null; }
+    const it = {
+      el, ...ctx, hero: 'hero' in el.dataset,
       mode: MODES[cfg.mode] ?? 0, seed: cfg.seed || 0, colors: cfg.colors.map(hex),
-      w: 0, h: 0, scale: 1, t: (cfg.seed || 0) * 13, boost: 0, visible: false,
+      w: 0, h: 0, scale: 1, t: (cfg.seed || 0) * 13, boost: 0, visible: false, lost: false,
     };
-  });
-
-  const resize = () => {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    let mw = 1, mh = 1;
-    for (const it of items) {
-      const r = it.el.getBoundingClientRect();
-      it.scale = dpr * (parseFloat(it.el.dataset.scale) || 0.5);
-      const w = Math.max(2, Math.round(r.width * it.scale));
-      const h = Math.max(2, Math.round(r.height * it.scale));
-      if (w !== it.w || h !== it.h) { it.w = it.el.width = w; it.h = it.el.height = h; }
-      mw = Math.max(mw, w); mh = Math.max(mh, h);
-    }
-    if (glc.width < mw || glc.height < mh) { glc.width = mw; glc.height = mh; }
-  };
-
-  const draw = (it) => {
-    if (it.w < 4 || it.h < 4) return;
-    gl.viewport(0, 0, it.w, it.h);
-    gl.uniform2f(U.uRes, it.w, it.h);
-    gl.uniform1f(U.uT, it.t);
+    // these uniforms never change, so set them once
+    const { gl, U } = it;
     gl.uniform1f(U.uSeed, it.seed);
     gl.uniform1f(U.uMode, it.mode);
     gl.uniform1f(U.uBand, it.hero ? 0.36 : 0.0);
-    gl.uniform1f(U.uCell, Math.max(2, Math.round(8 * it.scale)));
     ['uC0', 'uC1', 'uC2', 'uC3'].forEach((n, i) => gl.uniform3fv(U[n], it.colors[i]));
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    it.ctx.drawImage(glc, 0, glc.height - it.h, it.w, it.h, 0, 0, it.w, it.h);
+    el.addEventListener('webglcontextlost', (e) => { e.preventDefault(); it.lost = true; fallback(el); });
+    return it;
+  }).filter(Boolean);
+  if (!items.length) return;
+
+  // Render resolution in canvas pixels per CSS pixel. The look is pixelated on purpose, so high-DPI
+  // screens get only a little more resolution instead of 4x the work (Retina was the slow case).
+  const resize = () => {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    for (const it of items) {
+      const r = it.el.getBoundingClientRect();
+      it.scale = it.el.dataset.scale ? parseFloat(it.el.dataset.scale) * dpr : 0.5 * Math.min(dpr, 1.25);
+      const w = Math.max(2, Math.round(r.width * it.scale));
+      const h = Math.max(2, Math.round(r.height * it.scale));
+      if (w !== it.w || h !== it.h) {
+        it.w = it.el.width = w; it.h = it.el.height = h;
+        it.gl.viewport(0, 0, w, h);
+        it.gl.uniform2f(it.U.uRes, w, h);
+        it.gl.uniform1f(it.U.uCell, Math.max(2, Math.round(8 * it.scale)));
+      }
+    }
+  };
+
+  const draw = (it) => {
+    if (it.lost || it.w < 4 || it.h < 4) return;
+    it.gl.uniform1f(it.U.uT, it.t);
+    it.gl.drawArrays(it.gl.TRIANGLES, 0, 3);
   };
 
   const io = new IntersectionObserver((entries) => {
     for (const e of entries) {
       const it = items.find((x) => x.el === e.target);
-      it.visible = e.isIntersecting;
+      if (it) it.visible = e.isIntersecting;
     }
   }, { rootMargin: '80px' });
   items.forEach((it) => {
@@ -202,13 +211,18 @@ void main(){
   if (document.fonts) document.fonts.ready.then(drawAll);
   if (reduce) return;
 
-  let last = performance.now(), acc = 0;
+  // ~30 fps is plenty for a slow drift. If frames keep arriving late (a busy GPU), step down to ~20.
+  let last = performance.now(), acc = 0, step = 1 / 30, slow = 0;
   const loop = (now) => {
     requestAnimationFrame(loop);
-    const dt = Math.min(0.1, (now - last) / 1000);
+    const raw = (now - last) / 1000;
     last = now;
+    if (document.hidden) return;
+    const dt = Math.min(0.1, raw);
+    slow = raw > 0.05 ? slow + 1 : Math.max(0, slow - 1);
+    if (slow > 20) step = 1 / 20;
     acc += dt;
-    if (acc < 1 / 30 || document.hidden) return;
+    if (acc < step) return;
     for (const it of items) {
       if (!it.visible) continue;
       it.t += acc * (1 + it.boost * 2.5);
