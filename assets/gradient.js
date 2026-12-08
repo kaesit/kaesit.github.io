@@ -24,8 +24,19 @@ uniform vec2 uRes;
 uniform float uT, uSeed, uMode, uBand, uCell;
 uniform vec3 uC0, uC1, uC2, uC3;
 
-float h21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+// Hash inputs are wrapped to [0,256) and multiplied by small constants on purpose: fract() of a
+// large number loses its fractional bits, and the hash degrades into flat ramps (shattered
+// polygons). Apple GPUs relax highp in WebGL1, so they hit that long before desktop GPUs do.
+float h21(vec2 p){
+  p = mod(p, 256.);
+  vec3 q = fract(vec3(p.x, p.y, p.x) * .1031);
+  q += dot(q, q.yzx + 19.19);
+  return fract((q.x + q.y) * q.z);
+}
 float noise(vec2 p){
+  // h21 is 256-periodic, so wrapping here changes nothing visually but keeps floor()/fract()
+  // away from large values, where low-precision GPUs quantize the lattice into flat shards
+  p = mod(p, 256.);
   vec2 i = floor(p), f = fract(p), u = f * f * (3. - 2. * f);
   return mix(mix(h21(i), h21(i + vec2(1, 0)), u.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), u.x), u.y);
 }
@@ -48,7 +59,8 @@ vec3 ramp(float t){
   return mix(c, uC3, smoothstep(.72, 1., t));
 }
 float bayer2(vec2 a){ a = floor(a); return fract(dot(a, vec2(.5, a.y * .75))); }
-float bayer4(vec2 a){ return bayer2(.5 * a) * .25 + bayer2(a); }
+// the pattern repeats every 4 cells, so wrapping first keeps fract() in a safe range
+float bayer4(vec2 a){ a = mod(floor(a), 4.); return bayer2(.5 * a) * .25 + bayer2(a); }
 
 vec3 scene(vec2 uv){
   float asp = uRes.x / uRes.y;
@@ -225,7 +237,9 @@ void main(){
     if (acc < step) return;
     for (const it of items) {
       if (!it.visible) continue;
-      it.t += acc * (1 + it.boost * 2.5);
+      // wrapped so a tab left open for hours never pushes the shader's coordinates
+      // into the range where float precision breaks down
+      it.t = (it.t + acc * (1 + it.boost * 2.5)) % 2048;
       draw(it);
     }
     acc = 0;
